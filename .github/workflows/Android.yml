@@ -5,58 +5,83 @@ on:
   pull_request:
   workflow_dispatch:
 
-# This is the Gradle project name from settings.gradle.kts:
-# rootProject.name = "AZEL"
-# The project folder may be located anywhere in the repository.
-env:
-  GRADLE_PROJECT_NAME: AZEL
-
 jobs:
   build:
-    name: Build AZEL APK
+    name: Extract and build AZEL
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate project by Gradle rootProject.name
+      # The repository currently stores the Android project as a ZIP archive.
+      # Extract it before searching for Gradle files.
+      - name: Extract Android source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          shopt -s nullglob
+          archives=(
+            "$GITHUB_WORKSPACE"/AZEL-Full-Android-Source.zip
+            "$GITHUB_WORKSPACE"/*.zip
+          )
+
+          if (( ${#archives[@]} == 0 )); then
+            echo "::error::No ZIP source archive was found in the repository root."
+            echo "Repository root contents:"
+            ls -la "$GITHUB_WORKSPACE"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/azel-extracted"
+
+          extracted_any=false
+          for archive in "${archives[@]}"; do
+            echo "Extracting: $archive"
+            unzip -oq "$archive" -d "$RUNNER_TEMP/azel-extracted"
+            extracted_any=true
+          done
+
+          if [[ "$extracted_any" != true ]]; then
+            echo "::error::No source archive could be extracted."
+            exit 1
+          fi
+
+      - name: Locate Android Gradle project
         id: locate
         shell: bash
         run: |
           set -euo pipefail
 
-          ROOT="$GITHUB_WORKSPACE"
-          PROJECT_NAME="$GRADLE_PROJECT_NAME"
+          SEARCH_ROOT="$RUNNER_TEMP/azel-extracted"
           MATCH=""
 
-          # Search all Gradle settings files, regardless of their parent folder name.
+          # Locate a real Android Gradle root at any depth.
           while IFS= read -r -d '' settings_file; do
-            settings_dir="$(dirname "$settings_file")"
+            candidate="$(dirname "$settings_file")"
 
-            # Match the declared Gradle project name, not the directory name.
-            if grep -Eq "rootProject\\.name[[:space:]]*=[[:space:]]*['\"]${PROJECT_NAME}['\"]" "$settings_file"; then
-              if [[ -f "$settings_dir/app/build.gradle" || -f "$settings_dir/app/build.gradle.kts" ]]; then
-                MATCH="$settings_dir"
-                break
-              fi
+            if [[ -f "$candidate/app/build.gradle" || -f "$candidate/app/build.gradle.kts" ]]; then
+              MATCH="$candidate"
+              break
             fi
           done < <(
-            find "$ROOT" \
+            find "$SEARCH_ROOT" \
               -type d \( -name .git -o -name .gradle -o -name build \) -prune -o \
               -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print0
           )
 
           if [[ -z "$MATCH" ]]; then
-            echo "::error::No Gradle project named '$PROJECT_NAME' was found. The search checked every settings.gradle/settings.gradle.kts file and required an app/build.gradle(.kts) module beside it."
-            echo "Gradle settings files found:"
-            find "$ROOT" -type d \( -name .git -o -name .gradle -o -name build \) -prune -o \
-              -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print
+            echo "::error::The ZIP archive was extracted, but no Android Gradle project was found."
+            echo "Extracted files (first 200):"
+            find "$SEARCH_ROOT" -maxdepth 6 -type f | head -200
             exit 1
           fi
 
           echo "project_dir=$MATCH" >> "$GITHUB_OUTPUT"
-          echo "Found Gradle project '$PROJECT_NAME' at: $MATCH"
+          echo "Android project found at: $MATCH"
+          echo "Gradle settings:"
+          sed -n '1,160p' "$MATCH"/settings.gradle* 
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -72,6 +97,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           if [[ -f ./gradlew ]]; then
             chmod +x ./gradlew
             ./gradlew --no-daemon assembleDebug
