@@ -1,5 +1,4 @@
 name: AZEL Android Build
-
 on:
   push:
   pull_request:
