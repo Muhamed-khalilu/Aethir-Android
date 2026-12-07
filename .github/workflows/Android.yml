@@ -1,1 +1,114 @@
-.
+name: AZEL Android Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Extract and build AZEL
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The repository currently stores the Android project as a ZIP archive.
+      # Extract it before searching for Gradle files.
+      - name: Extract Android source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          shopt -s nullglob
+          archives=(
+            "$GITHUB_WORKSPACE"/AZEL-Full-Android-Source.zip
+            "$GITHUB_WORKSPACE"/*.zip
+          )
+
+          if (( ${#archives[@]} == 0 )); then
+            echo "::error::No ZIP source archive was found in the repository root."
+            echo "Repository root contents:"
+            ls -la "$GITHUB_WORKSPACE"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/azel-extracted"
+
+          extracted_any=false
+          for archive in "${archives[@]}"; do
+            echo "Extracting: $archive"
+            unzip -oq "$archive" -d "$RUNNER_TEMP/azel-extracted"
+            extracted_any=true
+          done
+
+          if [[ "$extracted_any" != true ]]; then
+            echo "::error::No source archive could be extracted."
+            exit 1
+          fi
+
+      - name: Locate Android Gradle project
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SEARCH_ROOT="$RUNNER_TEMP/azel-extracted"
+          MATCH=""
+
+          # Locate a real Android Gradle root at any depth.
+          while IFS= read -r -d '' settings_file; do
+            candidate="$(dirname "$settings_file")"
+
+            if [[ -f "$candidate/app/build.gradle" || -f "$candidate/app/build.gradle.kts" ]]; then
+              MATCH="$candidate"
+              break
+            fi
+          done < <(
+            find "$SEARCH_ROOT" \
+              -type d \( -name .git -o -name .gradle -o -name build \) -prune -o \
+              -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print0
+          )
+
+          if [[ -z "$MATCH" ]]; then
+            echo "::error::The ZIP archive was extracted, but no Android Gradle project was found."
+            echo "Extracted files (first 200):"
+            find "$SEARCH_ROOT" -maxdepth 6 -type f | head -200
+            exit 1
+          fi
+
+          echo "project_dir=$MATCH" >> "$GITHUB_OUTPUT"
+          echo "Android project found at: $MATCH"
+          echo "Gradle settings:"
+          sed -n '1,160p' "$MATCH"/settings.gradle* 
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -f ./gradlew ]]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon assembleDebug
+          else
+            gradle --no-daemon assembleDebug
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AZEL-debug-apk
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
