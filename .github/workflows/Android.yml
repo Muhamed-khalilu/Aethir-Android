@@ -1,0 +1,95 @@
+name: AZEL Android Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Change this value to the exact project folder name.
+# The workflow searches the repository recursively for this folder,
+# so the project does not need to be in a fixed path.
+env:
+  PROJECT_FOLDER_NAME: AZEL-Full-Android
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate Android project by folder name
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT_NAME="$PROJECT_FOLDER_NAME"
+          ROOT="$GITHUB_WORKSPACE"
+          MATCH=""
+
+          # Also accept the repository root when its own folder name matches
+          # or when it is already an Android project.
+          if [[ "$(basename "$ROOT")" == "$PROJECT_NAME" ]] && \
+             [[ -f "$ROOT/settings.gradle" || -f "$ROOT/settings.gradle.kts" ]]; then
+            MATCH="$ROOT"
+          elif [[ -f "$ROOT/settings.gradle" || -f "$ROOT/settings.gradle.kts" ]] && \
+               [[ -f "$ROOT/app/build.gradle" || -f "$ROOT/app/build.gradle.kts" ]]; then
+            MATCH="$ROOT"
+          else
+            while IFS= read -r -d '' candidate; do
+              if [[ -f "$candidate/settings.gradle" || -f "$candidate/settings.gradle.kts" ]]; then
+                if [[ -f "$candidate/app/build.gradle" || -f "$candidate/app/build.gradle.kts" ]]; then
+                  MATCH="$candidate"
+                  break
+                fi
+              fi
+            done < <(find "$ROOT" -type d -name "$PROJECT_NAME" -print0)
+          fi
+
+          if [[ -z "$MATCH" ]]; then
+            echo "::error::Could not find an Android project folder named '$PROJECT_NAME' containing settings.gradle(.kts) and app/build.gradle(.kts). Change PROJECT_FOLDER_NAME in this workflow to the actual folder name."
+            exit 1
+          fi
+
+          PROJECT_REL="${MATCH#"$ROOT"/}"
+          if [[ "$MATCH" == "$ROOT" ]]; then
+            PROJECT_REL="."
+          fi
+
+          echo "project_dir=$MATCH" >> "$GITHUB_OUTPUT"
+          echo "project_rel=$PROJECT_REL" >> "$GITHUB_OUTPUT"
+          echo "Found project at: $MATCH"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f ./gradlew ]]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon assembleDebug
+          else
+            gradle --no-daemon assembleDebug
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AZEL-debug-apk
+          path: |
+            ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
